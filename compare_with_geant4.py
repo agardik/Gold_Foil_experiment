@@ -63,6 +63,29 @@ def gamma_transmission(mu_cm, t_cm):
     return float(np.trapezoid((c / x) * (1.0 - np.exp(-x / c)), c))
 
 
+def foil_corrections(gf, density, thickness_mm, energy_eV, gamma_transmission_override=None):
+    """
+    Returns (G_n, T_gamma, sigma_eff as gold_foil.Q, text describing mu).
+    G_n     = (1 - exp(-x)) / x,  x = N_areal * sigma(E)   (neutron self-shielding, normal incidence)
+    T_gamma = 411.8 keV escape fraction of an ideal 4pi detector (photo + Compton removal)
+    """
+    t_cm = thickness_mm / 10.0
+    sigma = gf.sigma_eff_monochromatic(0.28601 / math.sqrt(energy_eV))
+    n_areal = density * t_cm * gf.N_AVOGADRO / gf.MOLAR_MASS_AU
+    x = n_areal * sigma.v
+    G_n = -math.expm1(-x) / x
+    T_g, mu_txt = gamma_transmission_override, "user supplied"
+    if T_g is None:
+        try:
+            import xraylib as xl
+        except ImportError:
+            sys.exit("xraylib not installed (pip install xraylib), or pass --gamma-transmission")
+        mu = density * (xl.CS_Photo(79, 411.8) + xl.CS_Compt(79, 411.8))
+        T_g = gamma_transmission(mu, t_cm)
+        mu_txt = f"mu = {mu:.3f} /cm (xraylib, photo+Compton)"
+    return G_n, T_g, sigma, mu_txt
+
+
 def run_root_macro(macro, root_file, t_irr_h, t_wait_h, t_count_h, n_neutrons, eff,
                    n_sim, half_life_h, prefix):
     call = (f'{macro}("{root_file}", {t_irr_h!r}, {t_wait_h!r}, {t_count_h!r}, '
@@ -135,19 +158,8 @@ def main():
               "rerun the ROOT script with halfLife_h = %.4f" % (gf.HALF_LIFE_AU198_S / 3600))
 
     # ---- step 2: corrections, automatically ----
-    sigma = sigma_eff_monochromatic(0.28601 / math.sqrt(a.energy_eV))
-    n_areal = a.density * t_cm * gf.N_AVOGADRO / gf.MOLAR_MASS_AU
-    x = n_areal * sigma.v
-    G_n = -math.expm1(-x) / x
-    T_g, mu_txt = a.gamma_transmission, ""
-    if T_g is None:
-        try:
-            import xraylib as xl
-            mu = a.density * (xl.CS_Photo(79, 411.8) + xl.CS_Compt(79, 411.8))
-            T_g = gamma_transmission(mu, t_cm)
-            mu_txt = f"mu = {mu:.3f} /cm (xraylib, photo+Compton)"
-        except ImportError:
-            sys.exit("xraylib not installed (pip install xraylib), or pass --gamma-transmission")
+    G_n, T_g, sigma, mu_txt = foil_corrections(gf, a.density, a.thickness_mm, a.energy_eV,
+                                               a.gamma_transmission)
     corr = G_n * T_g
 
     # ---- step 3: run the analysis both ways ----
@@ -170,7 +182,7 @@ def main():
           f"efficiency {eps:g}")
     print(f"Peak area : C = {C:.6g}  (simulation error {100*mc:.2f}%)")
     print(f"Corrections: G_n = {G_n:.4f} (neutron self-shielding, sigma = {sigma.v*1e24:.2f} b)")
-    print(f"             T_gamma = {T_g:.4f} (411.8 keV escape; {mu_txt or 'user supplied'})")
+    print(f"             T_gamma = {T_g:.4f} (411.8 keV escape; {mu_txt})")
     print(f"             corr = G_n * T_gamma = {corr:.4f}\n")
     print(f"{'':28s}{'corr':>8s}{'flux [n/cm2/s]':>20s}{'reco/true':>12s}")
     print(f"{'true flux':28s}{'':>8s}{phi_true:>20.5g}{1.0:>12.4f}")
